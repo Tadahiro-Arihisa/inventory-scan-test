@@ -44,6 +44,9 @@
   .modes button.on[data-mode="棚卸"] { background: var(--warn); color:#fff; border-color: var(--warn); }
   #reader { width:100%; max-width: 480px; margin: 8px auto 0; border-radius: 8px; overflow:hidden; background:#000; }
   #reader:empty { display:none; }
+  #reader { position:relative; }
+  #reader video { display:block; width:100%; height:auto; }
+  #reader .guide { position:absolute; left:5%; right:5%; top:25%; bottom:25%; border:2px solid rgba(255,255,255,.85); border-radius:6px; box-shadow:0 0 0 9999px rgba(0,0,0,.25); pointer-events:none; }
   #flash { margin-top:8px; padding: 8px 10px; border-radius: 8px; font-size: 14px; min-height: 20px; }
   #flash.ok { background: #e6f4ec; color: var(--ok); }
   #flash.ng { background: #fdecea; color: var(--ng); }
@@ -641,8 +644,8 @@ async function registerDialog(jan) {
   return created;
 }
 
-/* ---------- カメラ（html5-qrcode。使うときに読み込む） ---------- */
-let scanner = null, camOn = false;
+/* ---------- カメラ（読み取りの仕組みは使うときに読み込む） ---------- */
+let camOn = false;
 function loadScript(src) {
   return new Promise((res, rej) => {
     const s = document.createElement('script');
@@ -683,13 +686,45 @@ function cameraPermissionHelp() {
   return 'アドレスバーの鍵アイコンから、このページのカメラを許可してください。';
 }
 
-/** 読み取り用のライブラリ。ログインしたら先に読み込んでおき、ボタンを押したらすぐカメラを起動する */
-const QR_LIB = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
-let qrLibPromise = null;
+/**
+ * 読み取りの仕組み。ブラウザに BarcodeDetector があればそれを使い（Android の Chrome など）、
+ * なければ（iPhone の Safari など）zxing-cpp を WebAssembly にしたもの（barcode-detector）を読み込んで使う。
+ * 以前の html5-qrcode は iPhone で一次元のバーコード（JAN）をほとんど読めなかったため置き換えた。
+ * ログインしたら先に読み込んでおき、ボタンを押したらすぐ読めるようにする。
+ */
+const BD_LIB = 'https://cdn.jsdelivr.net/npm/barcode-detector@3.2.5/dist/iife/ponyfill.js';
+const JAN_FORMATS = ['ean_13', 'ean_8'];
+let detectorPromise = null;
 function loadQrLib() {
-  if (window.Html5Qrcode) return Promise.resolve();
-  if (!qrLibPromise) qrLibPromise = loadScript(QR_LIB).catch((e) => { qrLibPromise = null; throw e; });
-  return qrLibPromise;
+  if (!detectorPromise) {
+    detectorPromise = (async () => {
+      if (window.BarcodeDetector && BarcodeDetector.getSupportedFormats) {
+        try {
+          const f = await BarcodeDetector.getSupportedFormats();
+          if (f.indexOf('ean_13') !== -1) return { d: new BarcodeDetector({ formats: JAN_FORMATS }), kind: 'ブラウザ内蔵' };
+        } catch (e) { /* 下の方法にする */ }
+      }
+      if (!window.BarcodeDetectionAPI) await loadScript(BD_LIB);
+      const d = new BarcodeDetectionAPI.BarcodeDetector({ formats: JAN_FORMATS });
+      // 読み取りエンジン（wasm）を先に読み込んでおく。1回目の読み取りで待たないように
+      try { const c = document.createElement('canvas'); c.width = c.height = 8; await d.detect(c); } catch (e) { /* 読み込みは続く */ }
+      return { d: d, kind: 'zxing' };
+    })().catch((e) => { detectorPromise = null; throw e; });
+  }
+  return detectorPromise;
+}
+
+let camStream = null, camTimer = null, camVideo = null;
+const camCanvas = document.createElement('canvas');
+
+/** カメラを開く。iPhone ではボタンを押した流れの中で呼ぶ必要があるので、待ち処理より先に呼ぶ */
+async function openCamera() {
+  const want = { audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } };
+  try { return await navigator.mediaDevices.getUserMedia(want); }
+  catch (e) {
+    if (/Overconstrained|NotFound/i.test(e && e.name)) return await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+    throw e;
+  }
 }
 
 async function startCamera() {
@@ -699,39 +734,68 @@ async function startCamera() {
     return;
   }
   $('camBtn').disabled = true;
+  flash('カメラを起動しています…', true);
   try {
-    await loadQrLib();
-    if (!scanner) {
-      scanner = new Html5Qrcode('reader', {
-        formatsToSupport: [Html5QrcodeSupportedFormats.EAN_13, Html5QrcodeSupportedFormats.EAN_8],
-        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
-        verbose: false,
-      });
-    }
-    await scanner.start({ facingMode: 'environment' },
-      { fps: 10, qrbox: (w, h) => ({ width: Math.floor(Math.min(w * 0.9, 380)), height: Math.floor(Math.min(h * 0.45, 160)) }) },
-      (text) => handleCode(text, true), () => {});
+    camStream = await openCamera();
+    const track = camStream.getVideoTracks()[0];
+    // ピントを合わせ続ける（できる端末だけ）
+    try { await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
+
+    $('reader').innerHTML = '<video playsinline muted autoplay></video><div class="guide"></div>';
+    camVideo = $('reader').querySelector('video');
+    camVideo.setAttribute('playsinline', ''); camVideo.muted = true; // iPhone で全画面にせず、その場で映す
+    camVideo.srcObject = camStream;
+    await camVideo.play();
     camOn = true;
     $('camBtn').textContent = 'カメラを止める';
+
+    flash('読み取りの準備をしています…', true);
+    const det = await loadQrLib();
+    if (!camOn) return; // 準備中に止めたとき
     flash('バーコードを枠の中に写してください。続けて読めます。', true);
+    $('camDiag').dataset.engine = det.kind;
+    scanLoop(det.d);
   } catch (e) {
+    stopCamera();
     const m = String((e && (e.name ? e.name + ': ' + (e.message || '') : e.message)) || e);
     let msg = 'カメラを起動できませんでした。';
     if (/current context|not allowed by the user agent/i.test(m)) msg = 'この画面の開き方ではカメラが使えません（端末の設定の問題ではありません）。LINE などのアプリの中で開いていないか確認し、Safari（Android は Chrome）で専用の画面を開いてください。';
     else if (/NotAllowed|Permission/i.test(m)) msg = 'カメラの使用が許可されていません。' + cameraPermissionHelp();
     else if (/NotFound|Overconstrained/i.test(m)) msg = 'カメラが見つかりませんでした。';
     else if (/NotReadable/i.test(m)) msg = 'カメラをほかのアプリが使っています。ほかのアプリを閉じてから、もう一度お試しください。';
+    else if (/ライブラリ/.test(m)) msg = '読み取りの仕組みを読み込めませんでした。通信状態を確認して、もう一度お試しください。';
     flash(msg + '（詳細：' + m.slice(0, 120) + '）', false);
-    try { $('reader').innerHTML = ''; } catch (e2) {}
   } finally {
     $('camBtn').disabled = false;
   }
 }
+
+/** 映像の真ん中の帯（枠のところ）を切り出して読む。読み終わってから次を読むので、遅い端末でも詰まらない */
+function scanLoop(detector) {
+  const tick = async () => {
+    if (!camOn || !camVideo) return;
+    const vw = camVideo.videoWidth, vh = camVideo.videoHeight;
+    if (vw && vh) {
+      const sh = Math.round(vh * 0.5), sy = Math.round((vh - sh) / 2);
+      const scale = Math.min(1, 1280 / vw);
+      camCanvas.width = Math.round(vw * scale); camCanvas.height = Math.round(sh * scale);
+      camCanvas.getContext('2d').drawImage(camVideo, 0, sy, vw, sh, 0, 0, camCanvas.width, camCanvas.height);
+      try {
+        const found = await detector.detect(camCanvas);
+        for (const b of found) { if (camOn) handleCode(b.rawValue, true); }
+      } catch (e) { /* 1枚読めなくても続ける */ }
+    }
+    if (camOn) camTimer = setTimeout(tick, 120);
+  };
+  tick();
+}
+
 async function stopCamera() {
-  if (!scanner || !camOn) return;
-  try { await scanner.stop(); } catch (e) {}
-  try { scanner.clear(); } catch (e) {}
   camOn = false;
+  clearTimeout(camTimer); camTimer = null;
+  if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; }
+  if (camVideo) { try { camVideo.srcObject = null; } catch (e) {} camVideo = null; }
+  $('reader').innerHTML = '';
   $('camBtn').textContent = 'カメラで読む';
 }
 

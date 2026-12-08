@@ -275,6 +275,8 @@ function busy(on) { $('busy').classList.toggle('hidden', !on); }
  * GAS の doPost に fetch で送る。送り先は tools/build-web.js が下の行に書き込む。
  */
 const API_URL = "https://script.google.com/macros/s/AKfycbzTJW8n6wB0pc6yWV_mK-5foyrKaTMpGYvlsU2PX2gsvutzZgOKCJyNNqqeBGSLcI3n/exec";
+// カメラが使える画面（GitHub Pages）の URL。GAS の doGet が設定シートの「画面のURL」を書き込む
+const WEB_URL = /*WEB_URL*/'';
 const inGas = !!(window.google && google.script && google.script.run);
 function run(fn, ...args) {
   if (inGas) {
@@ -454,10 +456,25 @@ function focusInput() {
   if (finePointer && !$('tab-scan').classList.contains('hidden') && !document.querySelector('.modal')) $('codeInput').focus();
 }
 
-function flash(msg, ok) {
+function flash(msg, ok, link) {
   const f = $('flash');
   f.textContent = msg;
+  if (link) f.appendChild(link);
   f.className = ok ? 'ok' : 'ng';
+}
+
+/** カメラが使える画面（GitHub Pages）へのリンク。GAS の画面でだけ出す */
+function webLink(label) {
+  if (!inGas || !WEB_URL) return null;
+  const a = document.createElement('a');
+  a.href = WEB_URL;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.textContent = label || WEB_URL;
+  a.style.display = 'block';
+  a.style.marginTop = '6px';
+  a.style.fontWeight = 'bold';
+  return a;
 }
 
 let lastCode = '', lastAt = 0;
@@ -636,6 +653,9 @@ function loadScript(src) {
  * その枠がカメラを許可していないと、ブラウザがカメラを止める。使えなければ理由の文を返す。
  */
 function cameraBlockedReason() {
+  // GAS の URL（script.google.com）で開いたときは、どの端末でもカメラは使えない。
+  // iPhone の Safari には下の permissionsPolicy がないので、ここで先に判断する
+  if (inGas) return 'この URL（script.google.com）ではカメラが使えません。カメラを使うときは専用の画面から開いてください。';
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return 'このブラウザではカメラを使えません。';
   const fp = document.permissionsPolicy || document.featurePolicy;
   if (fp && fp.allowsFeature && !fp.allowsFeature('camera')) return 'この画面の開き方ではカメラを使えません（Google の枠がカメラを許可していないため）。';
@@ -673,7 +693,7 @@ function loadQrLib() {
 async function startCamera() {
   const blocked = cameraBlockedReason();
   if (blocked) {
-    flash(blocked + '外付けスキャナか手入力をお使いください。', false);
+    flash(blocked + '（外付けスキャナと手入力はこのまま使えます）', false, webLink('カメラが使える画面を開く'));
     return;
   }
   $('camBtn').disabled = true;
@@ -695,7 +715,8 @@ async function startCamera() {
   } catch (e) {
     const m = String((e && (e.name ? e.name + ': ' + (e.message || '') : e.message)) || e);
     let msg = 'カメラを起動できませんでした。';
-    if (/NotAllowed|Permission/i.test(m)) msg = 'カメラの使用が許可されていません。' + cameraPermissionHelp();
+    if (/current context|not allowed by the user agent/i.test(m)) msg = 'この画面の開き方ではカメラが使えません（端末の設定の問題ではありません）。LINE などのアプリの中で開いていないか確認し、Safari（Android は Chrome）で専用の画面を開いてください。';
+    else if (/NotAllowed|Permission/i.test(m)) msg = 'カメラの使用が許可されていません。' + cameraPermissionHelp();
     else if (/NotFound|Overconstrained/i.test(m)) msg = 'カメラが見つかりませんでした。';
     else if (/NotReadable/i.test(m)) msg = 'カメラをほかのアプリが使っています。ほかのアプリを閉じてから、もう一度お試しください。';
     flash(msg + '（詳細：' + m.slice(0, 120) + '）', false);
@@ -973,6 +994,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) stopC
   $('hFrom').value = ymd(new Date(d.getFullYear(), d.getMonth(), 1));
   $('camDiag').textContent = 'カメラ：' + (cameraBlockedReason() ||
     (browserKind().inApp ? 'アプリの中のブラウザでは使えないことがあります。Safari（Android は Chrome）で開いてください。' : 'この画面で使えます'));
+  const link = webLink('カメラが使える画面はこちら');
+  if (link) $('camDiag').appendChild(link);
   if (S.token) boot(); else showLogin('');
 })();
 </script>

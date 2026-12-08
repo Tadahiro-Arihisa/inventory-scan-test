@@ -405,6 +405,7 @@ async function boot() {
     setMode(store.lget('inv_mode') || '入庫');
     renderPending();
     showTab(can('担当者') ? 'scan' : 'stock');
+    if (can('担当者') && !cameraBlockedReason()) loadQrLib().catch(() => {});
   } catch (e) {
     if (S.token) showLogin(e.message);
   } finally {
@@ -641,6 +642,34 @@ function cameraBlockedReason() {
   return '';
 }
 
+/** 端末・ブラウザの種類 */
+function browserKind() {
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  // LINE・Instagram・Facebook などのアプリ内ブラウザ（iPhone ではカメラが使えないことが多い）
+  const inApp = /\bLine\/|Instagram|FBAN|FBAV|FB_IAB|MicroMessenger/i.test(ua) || (ios && !/Safari\//.test(ua));
+  return { ios: ios, inApp: inApp, chromeIos: /CriOS/.test(ua), android: /Android/.test(ua) };
+}
+
+/** カメラが拒否されたときの、端末ごとの直し方 */
+function cameraPermissionHelp() {
+  const b = browserKind();
+  if (b.inApp) return 'LINE などのアプリの中で開いていると使えません。右上（または下）のメニューから「Safari で開く」（Android は「ブラウザで開く」）を選んでください。';
+  if (b.ios && b.chromeIos) return 'iPhone の「設定」→「アプリ」→「Chrome」→「カメラ」をオンにしてから、ページを開き直してください。';
+  if (b.ios) return 'アドレスバー左の「ぁあ」（または ≡）→「Webサイトの設定」→「カメラ」を「確認」か「許可」にしてから、ページを再読み込みしてください。それでもだめなら「設定」→「アプリ」→「Safari」→「カメラ」を「確認」にしてください。';
+  if (b.android) return 'アドレスバー左の鍵（設定）アイコン →「権限」→「カメラ」を許可してから、ページを再読み込みしてください。';
+  return 'アドレスバーの鍵アイコンから、このページのカメラを許可してください。';
+}
+
+/** 読み取り用のライブラリ。ログインしたら先に読み込んでおき、ボタンを押したらすぐカメラを起動する */
+const QR_LIB = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
+let qrLibPromise = null;
+function loadQrLib() {
+  if (window.Html5Qrcode) return Promise.resolve();
+  if (!qrLibPromise) qrLibPromise = loadScript(QR_LIB).catch((e) => { qrLibPromise = null; throw e; });
+  return qrLibPromise;
+}
+
 async function startCamera() {
   const blocked = cameraBlockedReason();
   if (blocked) {
@@ -649,7 +678,7 @@ async function startCamera() {
   }
   $('camBtn').disabled = true;
   try {
-    if (!window.Html5Qrcode) await loadScript('https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js');
+    await loadQrLib();
     if (!scanner) {
       scanner = new Html5Qrcode('reader', {
         formatsToSupport: [Html5QrcodeSupportedFormats.EAN_13, Html5QrcodeSupportedFormats.EAN_8],
@@ -664,12 +693,12 @@ async function startCamera() {
     $('camBtn').textContent = 'カメラを止める';
     flash('バーコードを枠の中に写してください。続けて読めます。', true);
   } catch (e) {
-    const m = String((e && (e.name || e.message)) || e);
-    let msg = 'カメラを起動できませんでした：' + m;
-    if (/NotAllowed|Permission/i.test(m)) msg = 'カメラの使用が許可されていません。ブラウザの設定でこのページのカメラを許可してください。';
-    if (/NotFound|Overconstrained/i.test(m)) msg = 'カメラが見つかりませんでした。';
-    if (/NotReadable/i.test(m)) msg = 'カメラをほかのアプリが使っています。';
-    flash(msg, false);
+    const m = String((e && (e.name ? e.name + ': ' + (e.message || '') : e.message)) || e);
+    let msg = 'カメラを起動できませんでした。';
+    if (/NotAllowed|Permission/i.test(m)) msg = 'カメラの使用が許可されていません。' + cameraPermissionHelp();
+    else if (/NotFound|Overconstrained/i.test(m)) msg = 'カメラが見つかりませんでした。';
+    else if (/NotReadable/i.test(m)) msg = 'カメラをほかのアプリが使っています。ほかのアプリを閉じてから、もう一度お試しください。';
+    flash(msg + '（詳細：' + m.slice(0, 120) + '）', false);
     try { $('reader').innerHTML = ''; } catch (e2) {}
   } finally {
     $('camBtn').disabled = false;
@@ -942,7 +971,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) stopC
   const d = new Date();
   $('hTo').value = ymd(d);
   $('hFrom').value = ymd(new Date(d.getFullYear(), d.getMonth(), 1));
-  $('camDiag').textContent = 'カメラ：' + (cameraBlockedReason() || 'この画面で使えます');
+  $('camDiag').textContent = 'カメラ：' + (cameraBlockedReason() ||
+    (browserKind().inApp ? 'アプリの中のブラウザでは使えないことがあります。Safari（Android は Chrome）で開いてください。' : 'この画面で使えます'));
   if (S.token) boot(); else showLogin('');
 })();
 </script>

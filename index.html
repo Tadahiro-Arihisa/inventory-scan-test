@@ -275,8 +275,10 @@ function busy(on) { $('busy').classList.toggle('hidden', !on); }
  * GAS の doPost に fetch で送る。送り先は tools/build-web.js が下の行に書き込む。
  */
 const API_URL = "https://script.google.com/macros/s/AKfycbzTJW8n6wB0pc6yWV_mK-5foyrKaTMpGYvlsU2PX2gsvutzZgOKCJyNNqqeBGSLcI3n/exec";
-// カメラが使える画面（GitHub Pages）の URL。GAS の doGet が設定シートの「画面のURL」を書き込む
-const WEB_URL = /*WEB_URL*/'';
+// カメラが使える画面（GitHub Pages）の URL。GAS の doGet が設定シートの「画面のURL」を %%WEB_URL%% に書き込む
+// （GAS は配るときに JavaScript のコメントを消すので、目印は文字列の中に置く）
+const WEB_URL_RAW = '%%WEB_URL%%';
+const WEB_URL = /^https:\/\//.test(WEB_URL_RAW) ? WEB_URL_RAW : '';
 const inGas = !!(window.google && google.script && google.script.run);
 function run(fn, ...args) {
   if (inGas) {
